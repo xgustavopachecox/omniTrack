@@ -39,6 +39,7 @@ export default function FinanceiroVisaoFuturoPage() {
   const [goals, setGoals] = useState<FinancialGoal[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Filters
   const [selectedHorizon, setSelectedHorizon] = useState<
@@ -80,8 +81,14 @@ export default function FinanceiroVisaoFuturoPage() {
   }, [loadData]);
 
   const showToast = (msg: string) => {
+    setErrorMessage(null);
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(null), 3500);
+  };
+
+  const showError = (msg: string) => {
+    setStatusMessage(null);
+    setErrorMessage(msg);
   };
 
   // Patrimonial Milestones Comparison (Cofrinhos vs Next Big Vision Plan Target)
@@ -214,6 +221,9 @@ export default function FinanceiroVisaoFuturoPage() {
 
       setIsModalOpen(false);
       await loadData();
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao salvar plano na Visão de Futuro.');
     } finally {
       setIsSubmitting(false);
     }
@@ -223,18 +233,28 @@ export default function FinanceiroVisaoFuturoPage() {
     plan: FinancialVisionPlan,
     newStatus: FinancialVisionStatus
   ) => {
-    await OmniStore.updateFinancialVisionPlan(plan.id, { status: newStatus });
-    await loadData();
-    showToast(
-      `Status de "${plan.title}" alterado para ${VISION_STATUS_META[newStatus].label}!`
-    );
+    try {
+      await OmniStore.updateFinancialVisionPlan(plan.id, { status: newStatus });
+      await loadData();
+      showToast(
+        `Status de "${plan.title}" alterado para ${VISION_STATUS_META[newStatus].label}!`
+      );
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao atualizar status do plano.');
+    }
   };
 
   const handleDeletePlan = async (plan: FinancialVisionPlan) => {
     if (confirm(`Deseja excluir o plano "${plan.title}" da sua Visão de Futuro?`)) {
-      await OmniStore.deleteFinancialVisionPlan(plan.id);
-      await loadData();
-      showToast('Plano removido.');
+      try {
+        await OmniStore.deleteFinancialVisionPlan(plan.id);
+        await loadData();
+        showToast('Plano removido.');
+      } catch (err: any) {
+        console.error(err);
+        showError(err?.message || 'Erro ao excluir plano.');
+      }
     }
   };
 
@@ -245,6 +265,19 @@ export default function FinanceiroVisaoFuturoPage() {
         <div className="p-3.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>⚠️ {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 

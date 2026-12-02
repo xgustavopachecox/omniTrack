@@ -148,6 +148,7 @@ function NutritionPageContent() {
   const [waterLogs, setWaterLogs] = useState<WaterLog[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [waterAdding, setWaterAdding] = useState<boolean>(false);
 
   // Accordions State
@@ -211,27 +212,45 @@ function NutritionPageContent() {
   }, []);
 
   const showToast = (msg: string) => {
+    setErrorMessage(null);
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(null), 4000);
   };
 
+  const showError = (msg: string) => {
+    setStatusMessage(null);
+    setErrorMessage(msg);
+  };
+
   const handleAddWater = async (amount: number, dateStr?: string) => {
     setWaterAdding(true);
-    await OmniStore.addWaterLog(amount, dateStr);
-    await loadData();
-    setWaterAdding(false);
-    showToast(`+${amount}ml de água registrados com sucesso!`);
+    try {
+      await OmniStore.addWaterLog(amount, dateStr);
+      await loadData();
+      showToast(`+${amount}ml de água registrados com sucesso!`);
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao registrar água no banco de dados.');
+    } finally {
+      setWaterAdding(false);
+    }
   };
 
   const handleSubtractWater = async (amount: number, dateStr?: string) => {
     setWaterAdding(true);
-    const success = await OmniStore.subtractWaterLog(amount, dateStr);
-    await loadData();
-    setWaterAdding(false);
-    if (success) {
-      showToast(`-${amount}ml de água descontados com sucesso!`);
-    } else {
-      showToast('O consumo de água não pode ficar negativo (mínimo = 0 ml).');
+    try {
+      const success = await OmniStore.subtractWaterLog(amount, dateStr);
+      await loadData();
+      if (success) {
+        showToast(`-${amount}ml de água descontados com sucesso!`);
+      } else {
+        showToast('O consumo de água não pode ficar negativo (mínimo = 0 ml).');
+      }
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao atualizar consumo de água.');
+    } finally {
+      setWaterAdding(false);
     }
   };
 
@@ -279,7 +298,7 @@ function NutritionPageContent() {
       showToast('Refeição computada e macros atualizados! (+30 XP)');
     } catch (err: any) {
       console.error(err);
-      showToast(err.message || 'Erro ao processar refeição. Tente novamente.');
+      showError(err?.message || 'Erro ao processar refeição. Tente novamente.');
     } finally {
       setIsLoading(false);
     }
@@ -469,17 +488,22 @@ function NutritionPageContent() {
 
       setIsMealModalOpen(false);
       await loadData();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showToast('Erro ao salvar refeição.');
+      showError(err?.message || 'Erro ao salvar refeição no banco de dados.');
     }
   };
 
   const handleDeleteMeal = async (id: string) => {
     if (confirm('Deseja excluir esta refeição?')) {
-      await OmniStore.deleteNutritionLog(id);
-      await loadData();
-      showToast('Refeição excluída.');
+      try {
+        await OmniStore.deleteNutritionLog(id);
+        await loadData();
+        showToast('Refeição excluída.');
+      } catch (err: any) {
+        console.error(err);
+        showError(err?.message || 'Erro ao excluir refeição.');
+      }
     }
   };
 
@@ -718,6 +742,19 @@ function NutritionPageContent() {
         <div className="p-3 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-2 animate-bounce shadow-lg">
           <CheckCircle2 className="h-4 w-4 text-cyan-400" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center justify-between gap-2 shadow-lg">
+          <span>⚠️ {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 

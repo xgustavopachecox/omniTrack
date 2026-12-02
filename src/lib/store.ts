@@ -64,7 +64,40 @@ const defaultFinancialGoals: FinancialGoal[] = [];
 const defaultFinancialGoalContributions: FinancialGoalContribution[] = [];
 const defaultFinancialVisionPlans: FinancialVisionPlan[] = [];
 
+function formatDbError(table: string, error: any): Error {
+  const code = error?.code || '';
+  const msg = error?.message || String(error);
+  console.error(`[Supabase Error] Tabela "${table}" (${code}):`, error);
+
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.toLowerCase().includes('does not exist') ||
+    msg.toLowerCase().includes('schema cache')
+  ) {
+    return new Error(
+      `A tabela "${table}" (ou uma coluna dela) não existe no Supabase. Rode o script SQL de migração no SQL Editor do Supabase. Detalhe: ${msg}`
+    );
+  }
+
+  if (code === '42501' || msg.toLowerCase().includes('row-level security')) {
+    return new Error(
+      `Permissão negada (RLS) ao salvar em "${table}". Verifique se você está logado e se as políticas RLS estão ativas.`
+    );
+  }
+
+  if (code === '23503') {
+    return new Error(
+      `Erro de chave estrangeira ao salvar em "${table}". Detalhe: ${msg}`
+    );
+  }
+
+  return new Error(`Erro ao salvar em "${table}": ${msg}`);
+}
+
 export class OmniStore {
+  private static verifiedProfileUserId: string | null = null;
+
   private static get<T>(key: string, defaultValue: T): T {
     if (typeof window === 'undefined') return defaultValue;
     try {
@@ -94,6 +127,69 @@ export class OmniStore {
     }
   }
 
+  /**
+   * Monta apenas as colunas garantidas da tabela `profiles` (compatível com schema.sql original
+   * sem enviar colunas extras como weekly_workout_target ou last_active_date que podem não existir).
+   */
+  private static buildSafeProfilePayload(
+    authUserId: string,
+    profile: Partial<Profile>
+  ) {
+    return {
+      id: authUserId,
+      daily_calorie_target: Math.round(
+        Number(profile.daily_calorie_target ?? 2500)
+      ),
+      daily_protein_target: Math.round(
+        Number(profile.daily_protein_target ?? 160)
+      ),
+      daily_carbs_target: Math.round(Number(profile.daily_carbs_target ?? 280)),
+      daily_fats_target: Math.round(Number(profile.daily_fats_target ?? 70)),
+      daily_water_target: Math.round(
+        Number(profile.daily_water_target ?? 3000)
+      ),
+      current_xp: Math.round(Number(profile.current_xp ?? 0)),
+      current_level: Math.round(Number(profile.current_level ?? 1)),
+      streak_days: Math.round(Number(profile.streak_days ?? 0)),
+      rank_title: profile.rank_title || 'Iniciante / Recruta',
+    };
+  }
+
+  /**
+   * Garante que o usuário autenticado possua uma linha na tabela `profiles` antes de gravar
+   * em qualquer tabela filha que referencia `profiles(id)`.
+   */
+  private static async ensureProfileExists(authUserId: string): Promise<void> {
+    if (!isSupabaseConfigured || !supabase) return;
+    if (this.verifiedProfileUserId === authUserId) return;
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('id', authUserId)
+        .maybeSingle();
+
+      if (!error && data?.id) {
+        this.verifiedProfileUserId = authUserId;
+        return;
+      }
+
+      const payload = this.buildSafeProfilePayload(authUserId, defaultProfile);
+      const { error: upsertErr } = await supabase
+        .from('profiles')
+        .upsert(payload, { onConflict: 'id' });
+
+      if (!upsertErr) {
+        this.verifiedProfileUserId = authUserId;
+      } else {
+        console.warn('[Supabase] Aviso ao garantir profile:', upsertErr.message);
+      }
+    } catch (err) {
+      console.warn('[Supabase] Erro ao verificar profile:', err);
+    }
+  }
+
   // Profile
   static async getProfile(): Promise<Profile> {
     if (isSupabaseConfigured && supabase) {
@@ -107,18 +203,32 @@ export class OmniStore {
             .maybeSingle();
 
           if (!error && data) {
-            const prof = data as Profile;
+            this.verifiedProfileUserId = authUserId;
+            const prof: Profile = {
+              ...defaultProfile,
+              ...(data as Profile),
+            };
             this.set('profile', prof);
             return prof;
           }
 
           if (!error && !data) {
+            const safePayload = this.buildSafeProfilePayload(
+              authUserId,
+              defaultProfile
+            );
+            const { error: insertErr } = await supabase
+              .from('profiles')
+              .upsert(safePayload, { onConflict: 'id' });
+
+            if (!insertErr) {
+              this.verifiedProfileUserId = authUserId;
+            }
             const initialProf: Profile = {
               ...defaultProfile,
-              id: authUserId,
+              ...safePayload,
               created_at: new Date().toISOString(),
             };
-            await supabase.from('profiles').upsert(initialProf);
             this.set('profile', initialProf);
             return initialProf;
           }
@@ -138,14 +248,27 @@ export class OmniStore {
       ...profile,
       id: authUserId || current.id || DEMO_USER_ID,
     };
+
     if (isSupabaseConfigured && supabase && authUserId) {
-      await supabase.from('profiles').upsert(updated);
+      const safePayload = this.buildSafeProfilePayload(authUserId, updated);
+      const { error } = await supabase
+        .from('profiles')
+        .upsert(safePayload, { onConflict: 'id' });
+      if (error) {
+        console.error('[Supabase] Erro ao atualizar profiles:', error);
+      } else {
+        this.verifiedProfileUserId = authUserId;
+      }
     }
+
     this.set('profile', updated);
     return updated;
   }
 
-  static async addXp(amount: number, reason: string = 'Atividade Concluída'): Promise<Profile> {
+  static async addXp(
+    amount: number,
+    reason: string = 'Atividade Concluída'
+  ): Promise<Profile> {
     const current = await this.getProfile();
     const { updatedProfile, reward } = processXpGain(current, amount, reason);
     const saved = await this.updateProfile(updatedProfile);
@@ -177,22 +300,85 @@ export class OmniStore {
   ): Promise<NutritionLog> {
     const nowIso = new Date().toISOString();
     const authUserId = await this.getAuthenticatedUserId();
+    const sanitizedCalories = Math.max(0, Math.round(Number(log.calories || 0)));
+    const sanitizedProtein = Math.max(
+      0,
+      Number(Number(log.protein_g || 0).toFixed(2))
+    );
+    const sanitizedCarbs = Math.max(
+      0,
+      Number(Number(log.carbs_g || 0).toFixed(2))
+    );
+    const sanitizedFats = Math.max(
+      0,
+      Number(Number(log.fats_g || 0).toFixed(2))
+    );
+
     const newLog: NutritionLog = {
-      ...log,
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
+      meal_name: log.meal_name.trim(),
       meal_type: log.meal_type || 'Refeição',
       log_date: log.log_date || nowIso.split('T')[0],
+      calories: sanitizedCalories,
+      protein_g: sanitizedProtein,
+      carbs_g: sanitizedCarbs,
+      fats_g: sanitizedFats,
+      raw_input: log.raw_input || undefined,
       logged_at: nowIso,
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('nutrition_logs')
-        .insert(newLog)
+        .insert({
+          id: newLog.id,
+          user_id: authUserId,
+          meal_name: newLog.meal_name,
+          meal_type: newLog.meal_type,
+          log_date: newLog.log_date,
+          calories: newLog.calories,
+          protein_g: newLog.protein_g,
+          carbs_g: newLog.carbs_g,
+          fats_g: newLog.fats_g,
+          raw_input: newLog.raw_input || null,
+          logged_at: newLog.logged_at,
+        })
         .select()
         .single();
-      if (data && !error) {
+
+      if (error) {
+        // Fallback automático caso as colunas opcionais meal_type/log_date não existam em bancos antigos
+        const msg = String(error.message || '').toLowerCase();
+        if (msg.includes('meal_type') || msg.includes('log_date')) {
+          const { data: legacyData, error: legacyErr } = await supabase
+            .from('nutrition_logs')
+            .insert({
+              id: newLog.id,
+              user_id: authUserId,
+              meal_name: newLog.meal_name,
+              calories: newLog.calories,
+              protein_g: newLog.protein_g,
+              carbs_g: newLog.carbs_g,
+              fats_g: newLog.fats_g,
+              raw_input: newLog.raw_input || null,
+              logged_at: newLog.logged_at,
+            })
+            .select()
+            .single();
+
+          if (!legacyErr && legacyData) {
+            const current = this.get('nutrition_logs', defaultNutritionLogs);
+            this.set('nutrition_logs', [legacyData as NutritionLog, ...current]);
+            return legacyData as NutritionLog;
+          }
+          throw formatDbError('nutrition_logs', legacyErr || error);
+        }
+        throw formatDbError('nutrition_logs', error);
+      }
+
+      if (data) {
         const current = this.get('nutrition_logs', defaultNutritionLogs);
         this.set('nutrition_logs', [data as NutritionLog, ...current]);
         return data as NutritionLog;
@@ -211,12 +397,47 @@ export class OmniStore {
   ): Promise<NutritionLog> {
     const current = await this.getNutritionLogs();
     const existing = current.find((l) => l.id === id);
-    if (!existing) throw new Error('Nutrition log not found');
+    if (!existing) throw new Error('Refeição não encontrada.');
 
-    const updated: NutritionLog = { ...existing, ...logData };
+    const updated: NutritionLog = {
+      ...existing,
+      ...logData,
+      calories:
+        logData.calories !== undefined
+          ? Math.max(0, Math.round(Number(logData.calories)))
+          : existing.calories,
+      protein_g:
+        logData.protein_g !== undefined
+          ? Math.max(0, Number(Number(logData.protein_g).toFixed(2)))
+          : existing.protein_g,
+      carbs_g:
+        logData.carbs_g !== undefined
+          ? Math.max(0, Number(Number(logData.carbs_g).toFixed(2)))
+          : existing.carbs_g,
+      fats_g:
+        logData.fats_g !== undefined
+          ? Math.max(0, Number(Number(logData.fats_g).toFixed(2)))
+          : existing.fats_g,
+    };
 
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('nutrition_logs').update(updated).eq('id', id);
+      const { error } = await supabase
+        .from('nutrition_logs')
+        .update({
+          meal_name: updated.meal_name,
+          meal_type: updated.meal_type,
+          log_date: updated.log_date,
+          calories: updated.calories,
+          protein_g: updated.protein_g,
+          carbs_g: updated.carbs_g,
+          fats_g: updated.fats_g,
+          raw_input: updated.raw_input || null,
+        })
+        .eq('id', id);
+
+      if (error) {
+        throw formatDbError('nutrition_logs', error);
+      }
     }
 
     const updatedList = current.map((l) => (l.id === id ? updated : l));
@@ -226,7 +447,11 @@ export class OmniStore {
 
   static async deleteNutritionLog(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('nutrition_logs').delete().eq('id', id);
+      const { error } = await supabase
+        .from('nutrition_logs')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('nutrition_logs', error);
     }
     const current = this.get('nutrition_logs', defaultNutritionLogs);
     const updated = current.filter((l) => l.id !== id);
@@ -288,6 +513,10 @@ export class OmniStore {
         ...ex,
         id: generateUUID(),
         session_id: sessionId,
+        best_weight_kg: Number(Number(ex.best_weight_kg || 0).toFixed(2)),
+        exercise_volume_kg: Number(
+          Number(ex.exercise_volume_kg || 0).toFixed(2)
+        ),
         created_at: now,
       }));
 
@@ -296,7 +525,9 @@ export class OmniStore {
       user_id: authUserId || DEMO_USER_ID,
       title: sessionInput.title,
       session_date: sDate,
-      total_session_volume_kg: sessionInput.total_session_volume_kg,
+      total_session_volume_kg: Number(
+        Number(sessionInput.total_session_volume_kg || 0).toFixed(2)
+      ),
       coach_feedback: sessionInput.coach_feedback,
       raw_input: sessionInput.raw_input,
       created_at: now,
@@ -304,18 +535,23 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { error: sessErr } = await supabase.from('workout_sessions').insert({
         id: newSession.id,
         user_id: authUserId,
         title: newSession.title,
         session_date: newSession.session_date,
         total_session_volume_kg: newSession.total_session_volume_kg,
-        coach_feedback: newSession.coach_feedback,
-        raw_input: newSession.raw_input,
+        coach_feedback: newSession.coach_feedback || null,
+        raw_input: newSession.raw_input || null,
         created_at: newSession.created_at,
       });
 
-      if (!sessErr && exercisesFormatted.length > 0) {
+      if (sessErr) {
+        throw formatDbError('workout_sessions', sessErr);
+      }
+
+      if (exercisesFormatted.length > 0) {
         const exercisesToInsert = exercisesFormatted.map((ex) => ({
           id: ex.id,
           session_id: ex.session_id,
@@ -324,12 +560,15 @@ export class OmniStore {
           sets: ex.sets,
           best_weight_kg: ex.best_weight_kg,
           exercise_volume_kg: ex.exercise_volume_kg,
-          observation: ex.observation,
+          observation: ex.observation || null,
           created_at: ex.created_at,
         }));
-        await supabase
+        const { error: exErr } = await supabase
           .from('workout_session_exercises')
           .insert(exercisesToInsert);
+        if (exErr) {
+          throw formatDbError('workout_session_exercises', exErr);
+        }
       }
     }
 
@@ -359,6 +598,10 @@ export class OmniStore {
         ...ex,
         id: generateUUID(),
         session_id: sessionId,
+        best_weight_kg: Number(Number(ex.best_weight_kg || 0).toFixed(2)),
+        exercise_volume_kg: Number(
+          Number(ex.exercise_volume_kg || 0).toFixed(2)
+        ),
         created_at: now,
       }));
 
@@ -370,7 +613,9 @@ export class OmniStore {
       user_id: authUserId || oldSession?.user_id || DEMO_USER_ID,
       title: sessionInput.title,
       session_date: sessionInput.session_date,
-      total_session_volume_kg: sessionInput.total_session_volume_kg,
+      total_session_volume_kg: Number(
+        Number(sessionInput.total_session_volume_kg || 0).toFixed(2)
+      ),
       coach_feedback: sessionInput.coach_feedback || oldSession?.coach_feedback,
       raw_input: oldSession?.raw_input,
       created_at: oldSession?.created_at || now,
@@ -378,14 +623,14 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase) {
-      await Promise.all([
+      const [upRes, delRes] = await Promise.all([
         supabase
           .from('workout_sessions')
           .update({
             title: updatedSession.title,
             session_date: updatedSession.session_date,
             total_session_volume_kg: updatedSession.total_session_volume_kg,
-            coach_feedback: updatedSession.coach_feedback,
+            coach_feedback: updatedSession.coach_feedback || null,
           })
           .eq('id', sessionId),
         supabase
@@ -393,6 +638,10 @@ export class OmniStore {
           .delete()
           .eq('session_id', sessionId),
       ]);
+
+      if (upRes.error) throw formatDbError('workout_sessions', upRes.error);
+      if (delRes.error)
+        throw formatDbError('workout_session_exercises', delRes.error);
 
       if (exercisesFormatted.length > 0) {
         const exercisesToInsert = exercisesFormatted.map((ex) => ({
@@ -403,12 +652,13 @@ export class OmniStore {
           sets: ex.sets,
           best_weight_kg: ex.best_weight_kg,
           exercise_volume_kg: ex.exercise_volume_kg,
-          observation: ex.observation,
+          observation: ex.observation || null,
           created_at: ex.created_at,
         }));
-        await supabase
+        const { error: exErr } = await supabase
           .from('workout_session_exercises')
           .insert(exercisesToInsert);
+        if (exErr) throw formatDbError('workout_session_exercises', exErr);
       }
     }
 
@@ -423,7 +673,11 @@ export class OmniStore {
 
   static async deleteWorkoutSession(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('workout_sessions').delete().eq('id', id);
+      const { error } = await supabase
+        .from('workout_sessions')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('workout_sessions', error);
     }
     const currentSessions = this.get('workout_sessions', defaultSessions);
     const updated = currentSessions.filter((s) => s.id !== id);
@@ -442,18 +696,20 @@ export class OmniStore {
     const newPR: UserPR = {
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
-      exercise_name: prInput.exercise_name,
+      exercise_name: prInput.exercise_name.trim(),
       muscle_group: prInput.muscle_group,
-      weight_kg: prInput.weight_kg,
-      reps: prInput.reps,
+      weight_kg: Number(Number(prInput.weight_kg || 0).toFixed(2)),
+      reps: Math.max(1, Math.round(Number(prInput.reps || 1))),
       achieved_at: prInput.achieved_at,
       created_at: new Date().toISOString(),
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
-      await supabase
+      await this.ensureProfileExists(authUserId);
+      const { error } = await supabase
         .from('user_prs')
         .upsert(newPR, { onConflict: 'user_id, exercise_name' });
+      if (error) throw formatDbError('user_prs', error);
     }
 
     const currentPRs = await this.getUserPRs();
@@ -476,12 +732,33 @@ export class OmniStore {
   static async updatePR(id: string, prData: Partial<UserPR>): Promise<UserPR> {
     const currentPRs = await this.getUserPRs();
     const existing = currentPRs.find((p) => p.id === id);
-    if (!existing) throw new Error('PR not found');
+    if (!existing) throw new Error('PR não encontrado.');
 
-    const updated: UserPR = { ...existing, ...prData };
+    const updated: UserPR = {
+      ...existing,
+      ...prData,
+      weight_kg:
+        prData.weight_kg !== undefined
+          ? Number(Number(prData.weight_kg).toFixed(2))
+          : existing.weight_kg,
+      reps:
+        prData.reps !== undefined
+          ? Math.max(1, Math.round(Number(prData.reps)))
+          : existing.reps,
+    };
 
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('user_prs').upsert(updated);
+      const { error } = await supabase
+        .from('user_prs')
+        .update({
+          exercise_name: updated.exercise_name,
+          muscle_group: updated.muscle_group,
+          weight_kg: updated.weight_kg,
+          reps: updated.reps,
+          achieved_at: updated.achieved_at,
+        })
+        .eq('id', id);
+      if (error) throw formatDbError('user_prs', error);
     }
 
     const updatedList = currentPRs.map((p) => (p.id === id ? updated : p));
@@ -491,7 +768,8 @@ export class OmniStore {
 
   static async deletePR(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('user_prs').delete().eq('id', id);
+      const { error } = await supabase.from('user_prs').delete().eq('id', id);
+      if (error) throw formatDbError('user_prs', error);
     }
     const currentPRs = this.get('user_prs', defaultPRs);
     const updated = currentPRs.filter((p) => p.id !== id);
@@ -509,15 +787,17 @@ export class OmniStore {
     const recordsToUpsert: UserPR[] = [];
 
     for (const ex of session.exercises) {
-      const bestWeight = ex.best_weight_kg;
+      const bestWeight = Number(Number(ex.best_weight_kg || 0).toFixed(2));
       const bestSet =
         ex.sets.find((s) => s.total_weight_kg === bestWeight) ||
         ex.sets[ex.sets.length - 1];
-      const repsAchieved = bestSet ? bestSet.reps : 1;
+      const repsAchieved = Math.max(
+        1,
+        Math.round(Number(bestSet ? bestSet.reps : 1))
+      );
 
       const existingPrIndex = updatedPRs.findIndex(
-        (p) =>
-          p.exercise_name.toLowerCase() === ex.exercise_name.toLowerCase()
+        (p) => p.exercise_name.toLowerCase() === ex.exercise_name.toLowerCase()
       );
 
       if (existingPrIndex >= 0) {
@@ -560,9 +840,13 @@ export class OmniStore {
       authUserId &&
       recordsToUpsert.length > 0
     ) {
-      await supabase
+      await this.ensureProfileExists(authUserId);
+      const { error } = await supabase
         .from('user_prs')
         .upsert(recordsToUpsert, { onConflict: 'user_id, exercise_name' });
+      if (error) {
+        console.error('[Supabase] Erro ao atualizar user_prs:', error);
+      }
     }
 
     this.set('user_prs', updatedPRs);
@@ -592,19 +876,30 @@ export class OmniStore {
   ): Promise<BodyMetric> {
     const authUserId = await this.getAuthenticatedUserId();
     const newMetric: BodyMetric = {
-      ...metric,
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
+      weight_kg: Number(Number(metric.weight_kg || 0).toFixed(2)),
+      photo_url: metric.photo_url || undefined,
+      notes: metric.notes || undefined,
       logged_at: new Date().toISOString(),
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('body_metrics')
-        .insert(newMetric)
+        .insert({
+          id: newMetric.id,
+          user_id: authUserId,
+          weight_kg: newMetric.weight_kg,
+          photo_url: newMetric.photo_url || null,
+          notes: newMetric.notes || null,
+          logged_at: newMetric.logged_at,
+        })
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('body_metrics', error);
+      if (data) {
         const current = this.get('body_metrics', defaultBodyMetrics);
         this.set('body_metrics', [...current, data as BodyMetric]);
         return data as BodyMetric;
@@ -619,7 +914,11 @@ export class OmniStore {
 
   static async deleteBodyMetric(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('body_metrics').delete().eq('id', id);
+      const { error } = await supabase
+        .from('body_metrics')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('body_metrics', error);
     }
     const current = this.get('body_metrics', defaultBodyMetrics);
     const updated = current.filter((b) => b.id !== id);
@@ -659,17 +958,19 @@ export class OmniStore {
     const newLog: WaterLog = {
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
-      amount_ml,
+      amount_ml: Math.max(0, Math.round(Number(amount_ml || 0))),
       logged_at,
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('water_logs')
         .insert(newLog)
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('water_logs', error);
+      if (data) {
         const current = this.get('water_logs', defaultWaterLogs);
         this.set('water_logs', [data as WaterLog, ...current]);
         return data as WaterLog;
@@ -701,7 +1002,7 @@ export class OmniStore {
       return false;
     }
 
-    let remainingToSubtract = Math.min(amount_ml, currentTotal);
+    let remainingToSubtract = Math.min(Math.round(amount_ml), currentTotal);
     const logsToDelete: string[] = [];
     const logsToUpdate: { id: string; amount_ml: number }[] = [];
 
@@ -712,7 +1013,7 @@ export class OmniStore {
         remainingToSubtract -= log.amount_ml;
         logsToDelete.push(log.id);
       } else {
-        const newAmount = log.amount_ml - remainingToSubtract;
+        const newAmount = Math.round(log.amount_ml - remainingToSubtract);
         remainingToSubtract = 0;
         logsToUpdate.push({ id: log.id, amount_ml: newAmount });
       }
@@ -789,12 +1090,14 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('second_brain_notes')
         .insert(newNote)
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('second_brain_notes', error);
+      if (data) {
         const current = this.get('second_brain_notes', defaultNotes);
         this.set('second_brain_notes', [data as SecondBrainNote, ...current]);
         return data as SecondBrainNote;
@@ -825,7 +1128,7 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('second_brain_notes')
         .update({
           title: updatedNote.title,
@@ -835,6 +1138,7 @@ export class OmniStore {
           updated_at: updatedNote.updated_at,
         })
         .eq('id', id);
+      if (error) throw formatDbError('second_brain_notes', error);
     }
 
     const updatedList = current.map((n) => (n.id === id ? updatedNote : n));
@@ -844,7 +1148,11 @@ export class OmniStore {
 
   static async deleteNote(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('second_brain_notes').delete().eq('id', id);
+      const { error } = await supabase
+        .from('second_brain_notes')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('second_brain_notes', error);
     }
     const current = this.get('second_brain_notes', defaultNotes);
     const updated = current.filter((n) => n.id !== id);
@@ -889,15 +1197,20 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('contests')
         .insert(newContest)
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('contests', error);
+      if (data) {
         const current = this.get('contests', defaultContests);
         const updatedList = newContest.is_active
-          ? [data as Contest, ...current.map((c) => ({ ...c, is_active: false }))]
+          ? [
+              data as Contest,
+              ...current.map((c) => ({ ...c, is_active: false })),
+            ]
           : [data as Contest, ...current];
         this.set('contests', updatedList);
         return data as Contest;
@@ -933,7 +1246,8 @@ export class OmniStore {
 
   static async deleteContest(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('contests').delete().eq('id', id);
+      const { error } = await supabase.from('contests').delete().eq('id', id);
+      if (error) throw formatDbError('contests', error);
     }
     const current = this.get('contests', defaultContests);
     const updated = current.filter((c) => c.id !== id);
@@ -982,12 +1296,13 @@ export class OmniStore {
         }
       | string
   ): Promise<ContestSubject> {
-    const contestId =
-      typeof input === 'string' ? '' : input.contest_id || '';
+    const contestId = typeof input === 'string' ? '' : input.contest_id || '';
     const subjectName =
       typeof input === 'string' ? 'Geral' : input.subject_name || 'Geral';
     const topicName =
-      typeof input === 'string' ? input : input.topic_name || 'Tópico de Estudo';
+      typeof input === 'string'
+        ? input
+        : input.topic_name || 'Tópico de Estudo';
 
     const nowIso = new Date().toISOString();
     const authUserId = await this.getAuthenticatedUserId();
@@ -1003,12 +1318,23 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('contest_subjects')
-        .insert(newSubject)
+        .insert({
+          id: newSubject.id,
+          user_id: authUserId,
+          contest_id: newSubject.contest_id,
+          subject_name: newSubject.subject_name,
+          topic_name: newSubject.topic_name,
+          is_completed: false,
+          reviews_count: 0,
+          created_at: newSubject.created_at,
+        })
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('contest_subjects', error);
+      if (data) {
         const current = this.get('contest_subjects', defaultContestSubjects);
         this.set('contest_subjects', [...current, data as ContestSubject]);
         return data as ContestSubject;
@@ -1029,7 +1355,11 @@ export class OmniStore {
     const existing = current.find((s) => s.id === id);
 
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('contest_subjects').update(updates).eq('id', id);
+      const { error } = await supabase
+        .from('contest_subjects')
+        .update(updates)
+        .eq('id', id);
+      if (error) throw formatDbError('contest_subjects', error);
     }
 
     if (!existing) {
@@ -1060,10 +1390,11 @@ export class OmniStore {
       : target.reviews_count || 0;
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('contest_subjects')
         .update({ is_completed: newCompleted, reviews_count: newReviews })
         .eq('id', id);
+      if (error) throw formatDbError('contest_subjects', error);
     }
 
     const updated = current.map((s) =>
@@ -1076,7 +1407,11 @@ export class OmniStore {
 
   static async deleteContestSubject(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('contest_subjects').delete().eq('id', id);
+      const { error } = await supabase
+        .from('contest_subjects')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('contest_subjects', error);
     }
     const current = this.get('contest_subjects', defaultContestSubjects);
     const updated = current.filter((s) => s.id !== id);
@@ -1112,12 +1447,19 @@ export class OmniStore {
 
   static async addStudySession(sessionInput: any): Promise<StudySession> {
     const nowIso = new Date().toISOString();
-    const duration = Number(
-      sessionInput.minutes_studied || sessionInput.duration_minutes || 30
+    const duration = Math.max(
+      1,
+      Math.round(
+        Number(sessionInput.minutes_studied || sessionInput.duration_minutes || 30)
+      )
     );
     const subj = sessionInput.subject_name || sessionInput.subject || 'Geral';
     const contestId = sessionInput.contest_id || '';
     const authUserId = await this.getAuthenticatedUserId();
+
+    const formattedNotes = sessionInput.notes
+      ? sessionInput.notes
+      : `${duration} min de estudo em ${subj}`;
 
     const newSession: StudySession = {
       id: generateUUID(),
@@ -1126,23 +1468,47 @@ export class OmniStore {
       subject_id: sessionInput.subject_id || undefined,
       subject_name: subj,
       minutes_studied: duration,
-      questions_solved: Number(sessionInput.questions_solved || 0),
-      questions_correct: Number(sessionInput.questions_correct || 0),
-      notes: sessionInput.notes || '',
+      questions_solved: Math.max(
+        0,
+        Math.round(Number(sessionInput.questions_solved || 0))
+      ),
+      questions_correct: Math.max(
+        0,
+        Math.round(Number(sessionInput.questions_correct || 0))
+      ),
+      notes: formattedNotes,
       logged_at: sessionInput.logged_at || nowIso.split('T')[0],
       created_at: nowIso,
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
+      // Envia apenas colunas existentes em schema.sql (sem subject_name que não existe na tabela original)
       const { data, error } = await supabase
         .from('study_sessions')
-        .insert(newSession)
+        .insert({
+          id: newSession.id,
+          user_id: authUserId,
+          contest_id: newSession.contest_id,
+          subject_id: newSession.subject_id || null,
+          minutes_studied: newSession.minutes_studied,
+          questions_solved: newSession.questions_solved,
+          questions_correct: newSession.questions_correct,
+          notes: newSession.notes,
+          logged_at: newSession.logged_at,
+          created_at: newSession.created_at,
+        })
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('study_sessions', error);
+      if (data) {
+        const saved: StudySession = {
+          ...(data as StudySession),
+          subject_name: subj,
+        };
         const current = this.get('study_sessions', defaultStudySessions);
-        this.set('study_sessions', [data as StudySession, ...current]);
-        return data as StudySession;
+        this.set('study_sessions', [saved, ...current]);
+        return saved;
       }
     }
 
@@ -1192,8 +1558,12 @@ export class OmniStore {
   ): Promise<ContestTafRequirement> {
     const nowIso = new Date().toISOString();
     const contestId = reqInput.contest_id || '';
-    const targetVal = Number(reqInput.target_value || reqInput.targetVal || 0);
-    const bestVal = Number(reqInput.current_best || reqInput.currentBest || 0);
+    const targetVal = Number(
+      Number(reqInput.target_value || reqInput.targetVal || 0).toFixed(2)
+    );
+    const bestVal = Number(
+      Number(reqInput.current_best || reqInput.currentBest || 0).toFixed(2)
+    );
     const isPassed = bestVal >= targetVal && targetVal > 0;
     const authUserId = await this.getAuthenticatedUserId();
 
@@ -1210,12 +1580,14 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('contest_taf_requirements')
         .insert(newReq)
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('contest_taf_requirements', error);
+      if (data) {
         const current = this.get(
           'contest_taf_requirements',
           defaultContestTafRequirements
@@ -1251,7 +1623,7 @@ export class OmniStore {
     }
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('contest_taf_requirements')
         .update({
           modality: updated.modality,
@@ -1261,6 +1633,7 @@ export class OmniStore {
           is_passed: updated.is_passed,
         })
         .eq('id', id);
+      if (error) throw formatDbError('contest_taf_requirements', error);
     }
 
     const updatedList = current.map((r) => (r.id === id ? updated : r));
@@ -1270,7 +1643,11 @@ export class OmniStore {
 
   static async deleteContestTafRequirement(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('contest_taf_requirements').delete().eq('id', id);
+      const { error } = await supabase
+        .from('contest_taf_requirements')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('contest_taf_requirements', error);
     }
     const current = this.get(
       'contest_taf_requirements',
@@ -1386,16 +1763,23 @@ export class OmniStore {
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
       assessment_date: assessmentInput.assessment_date || nowIso.split('T')[0],
+      overall_score: Number(
+        Number(assessmentInput.overall_score || 0).toFixed(1)
+      ),
+      detailed_critique: assessmentInput.detailed_critique || '',
+      training_adjustments: assessmentInput.training_adjustments || '',
       created_at: nowIso,
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
+      await this.ensureProfileExists(authUserId);
       const { data, error } = await supabase
         .from('physique_assessments')
         .insert(newAssessment)
         .select()
         .single();
-      if (data && !error) {
+      if (error) throw formatDbError('physique_assessments', error);
+      if (data) {
         const current = this.get(
           'physique_assessments',
           defaultPhysiqueAssessments
@@ -1416,7 +1800,11 @@ export class OmniStore {
 
   static async deletePhysiqueAssessment(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('physique_assessments').delete().eq('id', id);
+      const { error } = await supabase
+        .from('physique_assessments')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('physique_assessments', error);
     }
     const current = this.get(
       'physique_assessments',
@@ -1498,7 +1886,8 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
-      const { data: insertedExam } = await supabase
+      await this.ensureProfileExists(authUserId);
+      const { data: insertedExam, error: examErr } = await supabase
         .from('mock_exams')
         .insert({
           id: newExam.id,
@@ -1506,15 +1895,20 @@ export class OmniStore {
           contest_id: newExam.contest_id,
           title: newExam.title,
           scoring_system: newExam.scoring_system,
-          total_questions: questions.length,
-          time_limit_minutes: newExam.time_limit_minutes,
+          total_questions: Math.round(questions.length),
+          time_limit_minutes: Math.round(newExam.time_limit_minutes || 60),
           status: 'in_progress',
         })
         .select()
         .single();
 
+      if (examErr) throw formatDbError('mock_exams', examErr);
+
       if (insertedExam && questions.length > 0) {
-        await supabase.from('mock_exam_questions').insert(questions);
+        const { error: qErr } = await supabase
+          .from('mock_exam_questions')
+          .insert(questions);
+        if (qErr) throw formatDbError('mock_exam_questions', qErr);
       }
     }
 
@@ -1561,7 +1955,7 @@ export class OmniStore {
 
     const updatedExam: MockExam = {
       ...exam,
-      duration_taken_seconds: durationTakenSeconds,
+      duration_taken_seconds: Math.round(durationTakenSeconds),
       score_achieved: score,
       percentage_score: percentage,
       status: 'completed',
@@ -1574,7 +1968,7 @@ export class OmniStore {
         sb
           .from('mock_exams')
           .update({
-            duration_taken_seconds: durationTakenSeconds,
+            duration_taken_seconds: Math.round(durationTakenSeconds),
             score_achieved: score,
             percentage_score: percentage,
             status: 'completed',
@@ -1625,7 +2019,8 @@ export class OmniStore {
 
   static async deleteMockExam(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('mock_exams').delete().eq('id', id);
+      const { error } = await supabase.from('mock_exams').delete().eq('id', id);
+      if (error) throw formatDbError('mock_exams', error);
     }
     const current = this.get('mock_exams', defaultMockExams);
     const updated = current.filter((m) => m.id !== id);
@@ -1704,6 +2099,7 @@ export class OmniStore {
         created_at: nowIso,
       };
       if (isSupabaseConfigured && supabase && authUserId) {
+        await this.ensureProfileExists(authUserId);
         await supabase.from('error_notebook').insert({
           id: newItem.id,
           user_id: authUserId,
@@ -1858,14 +2254,15 @@ export class OmniStore {
       subject_id: subjectId,
       subject_name: subjectName,
       topic_name: topicName,
-      review_stage: reviewStage,
+      review_stage: Math.round(reviewStage),
       scheduled_for: targetDateStr,
       is_completed: false,
       created_at: nowIso,
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
-      await supabase.from('scheduled_reviews').insert({
+      await this.ensureProfileExists(authUserId);
+      const { error } = await supabase.from('scheduled_reviews').insert({
         id: newReview.id,
         user_id: authUserId,
         subject_id: newReview.subject_id,
@@ -1873,6 +2270,7 @@ export class OmniStore {
         scheduled_for: newReview.scheduled_for,
         is_completed: false,
       });
+      if (error) throw formatDbError('scheduled_reviews', error);
     }
 
     const current = this.get('scheduled_reviews', defaultScheduledReviews);
@@ -1950,10 +2348,9 @@ export class OmniStore {
   }
 
   // ----------------------------------------------------
-  // MÓDULO FINANCEIRO (SUPABASE + FALLBACK LOCAL ZERADO)
+  // MÓDULO FINANCEIRO (SUPABASE + ERRO EXPLÍCITO SE FALTAR TABELA)
   // ----------------------------------------------------
 
-  // 1. Transações Financeiras (financial_transactions)
   static async getFinancialTransactions(): Promise<FinancialTransaction[]> {
     if (isSupabaseConfigured && supabase) {
       try {
@@ -1992,7 +2389,7 @@ export class OmniStore {
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
       type: input.type,
-      amount: Number(input.amount || 0),
+      amount: Number(Number(input.amount || 0).toFixed(2)),
       description: input.description.trim(),
       category: input.category,
       place: input.place ? input.place.trim() : null,
@@ -2024,7 +2421,11 @@ export class OmniStore {
         .select()
         .single();
 
-      if (!error && data) {
+      if (error) {
+        throw formatDbError('financial_transactions', error);
+      }
+
+      if (data) {
         const saved: FinancialTransaction = {
           ...data,
           amount: Number(data.amount || 0),
@@ -2061,7 +2462,9 @@ export class OmniStore {
       ...existing,
       ...updates,
       amount:
-        updates.amount !== undefined ? Number(updates.amount) : existing.amount,
+        updates.amount !== undefined
+          ? Number(Number(updates.amount).toFixed(2))
+          : existing.amount,
       description:
         updates.description !== undefined
           ? updates.description.trim()
@@ -2081,7 +2484,7 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('financial_transactions')
         .update({
           type: updatedTx.type,
@@ -2095,6 +2498,7 @@ export class OmniStore {
           notes: updatedTx.notes,
         })
         .eq('id', id);
+      if (error) throw formatDbError('financial_transactions', error);
     }
 
     const updatedList = current
@@ -2106,7 +2510,11 @@ export class OmniStore {
 
   static async deleteFinancialTransaction(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('financial_transactions').delete().eq('id', id);
+      const { error } = await supabase
+        .from('financial_transactions')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('financial_transactions', error);
     }
     const current = this.get<FinancialTransaction[]>(
       'financial_transactions',
@@ -2151,8 +2559,8 @@ export class OmniStore {
       id: generateUUID(),
       user_id: authUserId || DEMO_USER_ID,
       name: input.name.trim(),
-      target_amount: Number(input.target_amount || 0),
-      current_amount: Number(input.current_amount || 0),
+      target_amount: Number(Number(input.target_amount || 0).toFixed(2)),
+      current_amount: Number(Number(input.current_amount || 0).toFixed(2)),
       deadline: input.deadline || null,
       category: input.category || 'Reserva de Emergência',
       color: input.color || '#06b6d4',
@@ -2179,7 +2587,11 @@ export class OmniStore {
         .select()
         .single();
 
-      if (!error && data) {
+      if (error) {
+        throw formatDbError('financial_goals', error);
+      }
+
+      if (data) {
         const saved: FinancialGoal = {
           ...data,
           target_amount: Number(data.target_amount || 0),
@@ -2214,11 +2626,11 @@ export class OmniStore {
       name: updates.name !== undefined ? updates.name.trim() : existing.name,
       target_amount:
         updates.target_amount !== undefined
-          ? Number(updates.target_amount)
+          ? Number(Number(updates.target_amount).toFixed(2))
           : existing.target_amount,
       current_amount:
         updates.current_amount !== undefined
-          ? Number(updates.current_amount)
+          ? Number(Number(updates.current_amount).toFixed(2))
           : existing.current_amount,
       deadline:
         updates.deadline !== undefined
@@ -2233,7 +2645,7 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('financial_goals')
         .update({
           name: updatedGoal.name,
@@ -2245,6 +2657,7 @@ export class OmniStore {
           notes: updatedGoal.notes,
         })
         .eq('id', id);
+      if (error) throw formatDbError('financial_goals', error);
     }
 
     const updatedList = current.map((g) => (g.id === id ? updatedGoal : g));
@@ -2254,7 +2667,11 @@ export class OmniStore {
 
   static async deleteFinancialGoal(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('financial_goals').delete().eq('id', id);
+      const { error } = await supabase
+        .from('financial_goals')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('financial_goals', error);
     }
     const currentGoals = this.get<FinancialGoal[]>(
       'financial_goals',
@@ -2330,7 +2747,7 @@ export class OmniStore {
   }> {
     const nowIso = new Date().toISOString();
     const authUserId = await this.getAuthenticatedUserId();
-    const numericAmount = Math.abs(Number(input.amount || 0));
+    const numericAmount = Math.abs(Number(Number(input.amount || 0).toFixed(2)));
 
     if (numericAmount <= 0) {
       throw new Error('O valor deve ser maior que zero.');
@@ -2360,16 +2777,19 @@ export class OmniStore {
     };
 
     if (isSupabaseConfigured && supabase && authUserId) {
-      await supabase.from('financial_goal_contributions').insert({
-        id: newContribution.id,
-        user_id: authUserId,
-        goal_id: newContribution.goal_id,
-        type: newContribution.type,
-        amount: newContribution.amount,
-        contribution_date: newContribution.contribution_date,
-        notes: newContribution.notes,
-        created_at: newContribution.created_at,
-      });
+      const { error } = await supabase
+        .from('financial_goal_contributions')
+        .insert({
+          id: newContribution.id,
+          user_id: authUserId,
+          goal_id: newContribution.goal_id,
+          type: newContribution.type,
+          amount: newContribution.amount,
+          contribution_date: newContribution.contribution_date,
+          notes: newContribution.notes,
+          created_at: newContribution.created_at,
+        });
+      if (error) throw formatDbError('financial_goal_contributions', error);
     }
 
     const allContribs = this.get<FinancialGoalContribution[]>(
@@ -2392,10 +2812,11 @@ export class OmniStore {
     const target = allContribs.find((c) => c.id === contributionId);
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('financial_goal_contributions')
         .delete()
         .eq('id', contributionId);
+      if (error) throw formatDbError('financial_goal_contributions', error);
     }
 
     if (target) {
@@ -2465,12 +2886,12 @@ export class OmniStore {
       user_id: authUserId || DEMO_USER_ID,
       title: input.title.trim(),
       horizon: input.horizon,
-      target_year: input.target_year ? Number(input.target_year) : null,
+      target_year: input.target_year ? Math.round(Number(input.target_year)) : null,
       target_amount:
         input.target_amount !== null &&
         input.target_amount !== undefined &&
         input.target_amount > 0
-          ? Number(input.target_amount)
+          ? Number(Number(input.target_amount).toFixed(2))
           : null,
       content: input.content.trim(),
       status: input.status || 'planning',
@@ -2497,7 +2918,11 @@ export class OmniStore {
         .select()
         .single();
 
-      if (!error && data) {
+      if (error) {
+        throw formatDbError('financial_vision_plans', error);
+      }
+
+      if (data) {
         const saved: FinancialVisionPlan = {
           ...data,
           target_year: data.target_year ? Number(data.target_year) : null,
@@ -2542,20 +2967,20 @@ export class OmniStore {
       target_year:
         updates.target_year !== undefined
           ? updates.target_year
-            ? Number(updates.target_year)
+            ? Math.round(Number(updates.target_year))
             : null
           : existing.target_year,
       target_amount:
         updates.target_amount !== undefined
           ? updates.target_amount && Number(updates.target_amount) > 0
-            ? Number(updates.target_amount)
+            ? Number(Number(updates.target_amount).toFixed(2))
             : null
           : existing.target_amount,
       updated_at: nowIso,
     };
 
     if (isSupabaseConfigured && supabase) {
-      await supabase
+      const { error } = await supabase
         .from('financial_vision_plans')
         .update({
           title: updatedPlan.title,
@@ -2567,6 +2992,7 @@ export class OmniStore {
           updated_at: updatedPlan.updated_at,
         })
         .eq('id', id);
+      if (error) throw formatDbError('financial_vision_plans', error);
     }
 
     const updatedList = current.map((p) => (p.id === id ? updatedPlan : p));
@@ -2576,7 +3002,11 @@ export class OmniStore {
 
   static async deleteFinancialVisionPlan(id: string): Promise<void> {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('financial_vision_plans').delete().eq('id', id);
+      const { error } = await supabase
+        .from('financial_vision_plans')
+        .delete()
+        .eq('id', id);
+      if (error) throw formatDbError('financial_vision_plans', error);
     }
     const current = this.get<FinancialVisionPlan[]>(
       'financial_vision_plans',

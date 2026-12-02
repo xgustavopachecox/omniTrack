@@ -49,6 +49,7 @@ export default function DashboardPage() {
   const [financialTransactions, setFinancialTransactions] = useState<FinancialTransaction[]>([]);
   const [financialGoals, setFinancialGoals] = useState<FinancialGoal[]>([]);
   const [waterAdding, setWaterAdding] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -86,9 +87,13 @@ export default function DashboardPage() {
   const handleAddWater = useCallback(
     async (amount: number) => {
       setWaterAdding(true);
+      setErrorMessage(null);
       try {
         await OmniStore.addWaterLog(amount);
         await loadData();
+      } catch (err: any) {
+        console.error(err);
+        setErrorMessage(err?.message || 'Erro ao registrar água no banco de dados.');
       } finally {
         setWaterAdding(false);
       }
@@ -99,9 +104,13 @@ export default function DashboardPage() {
   const handleSubtractWater = useCallback(
     async (amount: number) => {
       setWaterAdding(true);
+      setErrorMessage(null);
       try {
         await OmniStore.subtractWaterLog(amount);
         await loadData();
+      } catch (err: any) {
+        console.error(err);
+        setErrorMessage(err?.message || 'Erro ao atualizar água no banco de dados.');
       } finally {
         setWaterAdding(false);
       }
@@ -255,6 +264,19 @@ export default function DashboardPage() {
   return (
     <div className="space-y-8 animate-fadeIn">
       {/* Header Banner */}
+      {errorMessage && (
+        <div className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>⚠️ {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white shrink-0 px-2 font-bold"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 glass-panel p-6 border-slate-800 bg-gradient-to-r from-slate-900/90 via-slate-900/60 to-slate-900/90">
         <div>
           <div className="flex items-center gap-2 mb-1">

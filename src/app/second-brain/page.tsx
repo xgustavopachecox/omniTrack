@@ -60,6 +60,7 @@ function SecondBrainPageContent() {
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const loadNotes = useCallback(async () => {
     try {
@@ -75,8 +76,14 @@ function SecondBrainPageContent() {
   }, [loadNotes]);
 
   const showToast = (msg: string) => {
+    setErrorMessage(null);
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(null), 3500);
+  };
+
+  const showError = (msg: string) => {
+    setStatusMessage(null);
+    setErrorMessage(msg);
   };
 
   const handleOpenQuickCapture = () => {
@@ -120,8 +127,9 @@ function SecondBrainPageContent() {
       setNewTagsStr('');
       await loadNotes();
       showToast('Nota adicionada ao Segundo Cérebro!');
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      showError(err?.message || 'Erro ao salvar nota no banco de dados.');
     } finally {
       setIsSaving(false);
     }
@@ -159,8 +167,9 @@ function SecondBrainPageContent() {
       setIsModalOpen(false);
       setEditingNote(null);
       await loadNotes();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      showError(err?.message || 'Erro ao salvar nota no banco de dados.');
     } finally {
       setIsSaving(false);
     }
@@ -168,9 +177,14 @@ function SecondBrainPageContent() {
 
   const handleDelete = async (id: string) => {
     if (confirm('Deseja realmente excluir esta nota?')) {
-      await OmniStore.deleteNote(id);
-      await loadNotes();
-      showToast('Nota excluída.');
+      try {
+        await OmniStore.deleteNote(id);
+        await loadNotes();
+        showToast('Nota excluída.');
+      } catch (err: any) {
+        console.error(err);
+        showError(err?.message || 'Erro ao excluir nota.');
+      }
     }
   };
 
@@ -238,6 +252,19 @@ function SecondBrainPageContent() {
         <div className="p-3 rounded-xl bg-violet-950/60 border border-violet-500/40 text-violet-300 text-xs font-medium flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-violet-400" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>⚠️ {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 

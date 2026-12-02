@@ -294,17 +294,22 @@ function WorkoutPageContent() {
 
       setIsSessionModalOpen(false);
       await loadData();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showToast('Erro ao salvar treino.');
+      showToast(err?.message || 'Erro ao salvar treino.');
     }
   };
 
   const handleDeleteSession = async (id: string) => {
     if (confirm('Tem certeza que deseja excluir esta sessão de treino?')) {
-      await OmniStore.deleteWorkoutSession(id);
-      await loadData();
-      showToast('Sessão excluída com sucesso.');
+      try {
+        await OmniStore.deleteWorkoutSession(id);
+        await loadData();
+        showToast('Sessão excluída com sucesso.');
+      } catch (err: any) {
+        console.error(err);
+        showToast(err?.message || 'Erro ao excluir treino.');
+      }
     }
   };
 
@@ -356,17 +361,22 @@ function WorkoutPageContent() {
 
       setIsPrModalOpen(false);
       await loadData();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showToast('Erro ao salvar PR.');
+      showToast(err?.message || 'Erro ao salvar PR.');
     }
   };
 
   const handleDeletePR = async (id: string) => {
     if (confirm('Deseja excluir este registro de PR?')) {
-      await OmniStore.deletePR(id);
-      await loadData();
-      showToast('Recorde excluído.');
+      try {
+        await OmniStore.deletePR(id);
+        await loadData();
+        showToast('Recorde excluído.');
+      } catch (err: any) {
+        console.error(err);
+        showToast(err?.message || 'Erro ao excluir recorde.');
+      }
     }
   };
 

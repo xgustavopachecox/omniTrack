@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS public.study_sessions (
   logged_at date NOT NULL DEFAULT CURRENT_DATE,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.study_sessions ADD COLUMN IF NOT EXISTS subject_name text;
 ALTER TABLE public.study_sessions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "study_sessions_all_own" ON public.study_sessions;

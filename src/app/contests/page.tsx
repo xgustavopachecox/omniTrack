@@ -328,19 +328,24 @@ function ContestsPageContent() {
     e.preventDefault();
     if (!newContestTitle) return;
 
-    const created = await OmniStore.addContest({
-      title: newContestTitle,
-      institution: newContestInstitution,
-      target_date: newContestDate,
-      color_tag: newContestColor,
-      is_active: true,
-    });
+    try {
+      const created = await OmniStore.addContest({
+        title: newContestTitle,
+        institution: newContestInstitution,
+        target_date: newContestDate,
+        color_tag: newContestColor,
+        is_active: true,
+      });
 
-    setNewContestTitle('');
-    setShowNewContestModal(false);
-    setSelectedContestId(created.id);
-    showToast(`Concurso "${created.title}" criado e definido como ativo!`);
-    await loadAllData();
+      setNewContestTitle('');
+      setShowNewContestModal(false);
+      setSelectedContestId(created.id);
+      showToast(`Concurso "${created.title}" criado e definido como ativo!`);
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      showToast(err?.message || 'Erro ao criar concurso.');
+    }
   };
 
   // Import Edital via Gemini AI
@@ -418,16 +423,26 @@ function ContestsPageContent() {
 
   const handleDeleteContest = async (id: string, title: string) => {
     if (confirm(`Deseja realmente excluir o concurso "${title}"?`)) {
-      await OmniStore.deleteContest(id);
-      showToast(`Concurso "${title}" removido.`);
-      await loadAllData();
+      try {
+        await OmniStore.deleteContest(id);
+        showToast(`Concurso "${title}" removido.`);
+        await loadAllData();
+      } catch (err: any) {
+        console.error(err);
+        showToast(err?.message || 'Erro ao excluir concurso.');
+      }
     }
   };
 
   // Toggle Topic Completion
   const handleToggleTopic = async (subjectId: string, currentStatus: boolean) => {
-    await OmniStore.updateContestSubject(subjectId, { is_completed: !currentStatus });
-    await loadAllData();
+    try {
+      await OmniStore.updateContestSubject(subjectId, { is_completed: !currentStatus });
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      showToast(err?.message || 'Erro ao atualizar tópico.');
+    }
   };
 
   // Add Subject/Topic to Edital
@@ -435,20 +450,30 @@ function ContestsPageContent() {
     e.preventDefault();
     if (!selectedContestId || !newSubjectInput || !newTopicInput) return;
 
-    await OmniStore.addContestSubject({
-      contest_id: selectedContestId,
-      subject_name: newSubjectInput.trim(),
-      topic_name: newTopicInput.trim(),
-    });
+    try {
+      await OmniStore.addContestSubject({
+        contest_id: selectedContestId,
+        subject_name: newSubjectInput.trim(),
+        topic_name: newTopicInput.trim(),
+      });
 
-    setNewTopicInput('');
-    showToast(`Tópico adicionado à matéria "${newSubjectInput}"!`);
-    await loadAllData();
+      setNewTopicInput('');
+      showToast(`Tópico adicionado à matéria "${newSubjectInput}"!`);
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      showToast(err?.message || 'Erro ao adicionar tópico.');
+    }
   };
 
   const handleDeleteSubjectTopic = async (id: string) => {
-    await OmniStore.deleteContestSubject(id);
-    await loadAllData();
+    try {
+      await OmniStore.deleteContestSubject(id);
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      showToast(err?.message || 'Erro ao excluir tópico.');
+    }
   };
 
   // Save Study Session
@@ -456,21 +481,26 @@ function ContestsPageContent() {
     e.preventDefault();
     if (!selectedContestId) return;
 
-    await OmniStore.addStudySession({
-      contest_id: selectedContestId,
-      minutes_studied: pomodoroMinutes,
-      questions_solved: sessionQuestionsSolved,
-      questions_correct: sessionQuestionsCorrect,
-      notes: sessionNotes || `${pomodoroMinutes} min de estudo em ${sessionSubjectName || 'Geral'}`,
-      logged_at: new Date().toISOString().split('T')[0],
-      subject_name: sessionSubjectName,
-    });
+    try {
+      await OmniStore.addStudySession({
+        contest_id: selectedContestId,
+        minutes_studied: pomodoroMinutes,
+        questions_solved: sessionQuestionsSolved,
+        questions_correct: sessionQuestionsCorrect,
+        notes: sessionNotes || `${pomodoroMinutes} min de estudo em ${sessionSubjectName || 'Geral'}`,
+        logged_at: new Date().toISOString().split('T')[0],
+        subject_name: sessionSubjectName,
+      });
 
-    await OmniStore.addXp(60, `Sessão de Estudo (${pomodoroMinutes} min)`);
+      await OmniStore.addXp(60, `Sessão de Estudo (${pomodoroMinutes} min)`);
 
-    setShowLogSessionModal(false);
-    showToast(`Sessão de ${pomodoroMinutes} min registrada! (+60 XP)`);
-    await loadAllData();
+      setShowLogSessionModal(false);
+      showToast(`Sessão de ${pomodoroMinutes} min registrada! (+60 XP)`);
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      showToast(err?.message || 'Erro ao registrar sessão de estudo.');
+    }
   };
 
   // Save TAF Requirement
@@ -478,18 +508,23 @@ function ContestsPageContent() {
     e.preventDefault();
     if (!selectedContestId || !tafModalityInput) return;
 
-    await OmniStore.addContestTafRequirement({
-      contest_id: selectedContestId,
-      modality: tafModalityInput,
-      target_value: tafTargetValInput,
-      unit: tafUnitInput,
-      current_best: tafCurrentBestInput,
-      is_passed: tafCurrentBestInput >= tafTargetValInput,
-    });
+    try {
+      await OmniStore.addContestTafRequirement({
+        contest_id: selectedContestId,
+        modality: tafModalityInput,
+        target_value: tafTargetValInput,
+        unit: tafUnitInput,
+        current_best: tafCurrentBestInput,
+        is_passed: tafCurrentBestInput >= tafTargetValInput,
+      });
 
-    setShowAddTafModal(false);
-    showToast(`Exigência TAF "${tafModalityInput}" salva!`);
-    await loadAllData();
+      setShowAddTafModal(false);
+      showToast(`Exigência TAF "${tafModalityInput}" salva!`);
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      showToast(err?.message || 'Erro ao salvar exigência TAF.');
+    }
   };
 
   // Call Gemini AI Assistant

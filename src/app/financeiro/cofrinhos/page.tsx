@@ -84,6 +84,7 @@ export default function FinanceiroCofrinhosPage() {
   const [contributions, setContributions] = useState<FinancialGoalContribution[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Create / Edit Goal Modal State
   const [isGoalModalOpen, setIsGoalModalOpen] = useState<boolean>(false);
@@ -129,8 +130,14 @@ export default function FinanceiroCofrinhosPage() {
   }, [loadAll]);
 
   const showToast = (msg: string) => {
+    setErrorMessage(null);
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(null), 3500);
+  };
+
+  const showError = (msg: string) => {
+    setStatusMessage(null);
+    setErrorMessage(msg);
   };
 
   // Summary Header Calculations (useMemo)
@@ -236,6 +243,9 @@ export default function FinanceiroCofrinhosPage() {
 
       setIsGoalModalOpen(false);
       await loadAll();
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao salvar cofrinho no banco de dados.');
     } finally {
       setIsSubmittingGoal(false);
     }
@@ -247,10 +257,15 @@ export default function FinanceiroCofrinhosPage() {
         `Deseja excluir o cofrinho "${goal.name}" e todo o seu histórico de aportes?`
       )
     ) {
-      await OmniStore.deleteFinancialGoal(goal.id);
-      if (historyGoal?.id === goal.id) setHistoryGoal(null);
-      await loadAll();
-      showToast(`Cofrinho "${goal.name}" removido.`);
+      try {
+        await OmniStore.deleteFinancialGoal(goal.id);
+        if (historyGoal?.id === goal.id) setHistoryGoal(null);
+        await loadAll();
+        showToast(`Cofrinho "${goal.name}" removido.`);
+      } catch (err: any) {
+        console.error(err);
+        showError(err?.message || 'Erro ao excluir cofrinho.');
+      }
     }
   };
 
@@ -289,6 +304,9 @@ export default function FinanceiroCofrinhosPage() {
       );
       setActiveContributionGoal(null);
       await loadAll();
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao registrar movimentação no cofrinho.');
     } finally {
       setIsSubmittingContrib(false);
     }
@@ -302,9 +320,14 @@ export default function FinanceiroCofrinhosPage() {
         } de ${formatBRL(contrib.amount)}? O saldo do cofrinho será recalculado.`
       )
     ) {
-      await OmniStore.deleteFinancialGoalContribution(contrib.id);
-      await loadAll();
-      showToast('Lançamento estornado e saldo atualizado.');
+      try {
+        await OmniStore.deleteFinancialGoalContribution(contrib.id);
+        await loadAll();
+        showToast('Lançamento estornado e saldo atualizado.');
+      } catch (err: any) {
+        console.error(err);
+        showError(err?.message || 'Erro ao estornar lançamento.');
+      }
     }
   };
 
@@ -320,6 +343,19 @@ export default function FinanceiroCofrinhosPage() {
         <div className="p-3.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>⚠️ {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 

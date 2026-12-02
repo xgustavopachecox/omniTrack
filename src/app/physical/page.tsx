@@ -170,18 +170,24 @@ function PhysicalPageContent() {
       setTimeout(() => setStatusMessage(null), 4000);
     } catch (err: any) {
       console.error(err);
-      setStatusMessage('Erro ao registrar peso. Verifique os dados.');
-      setTimeout(() => setStatusMessage(null), 4000);
+      setStatusMessage(err?.message || 'Erro ao registrar peso. Verifique os dados.');
+      setTimeout(() => setStatusMessage(null), 5000);
     } finally {
       setIsSubmittingWeight(false);
     }
   };
 
   const handleDeleteMetric = async (id: string) => {
-    await OmniStore.deleteBodyMetric(id);
-    await loadData();
-    setStatusMessage('Registro de peso removido.');
-    setTimeout(() => setStatusMessage(null), 3000);
+    try {
+      await OmniStore.deleteBodyMetric(id);
+      await loadData();
+      setStatusMessage('Registro de peso removido.');
+      setTimeout(() => setStatusMessage(null), 3000);
+    } catch (err: any) {
+      console.error(err);
+      setStatusMessage(err?.message || 'Erro ao remover registro de peso.');
+      setTimeout(() => setStatusMessage(null), 5000);
+    }
   };
 
   const handleRunIaAssessment = async () => {
@@ -234,14 +240,20 @@ function PhysicalPageContent() {
   };
 
   const handleDeleteAssessment = async (id: string) => {
-    await OmniStore.deletePhysiqueAssessment(id);
-    const updatedList = await OmniStore.getPhysiqueAssessments();
-    setAssessments(updatedList);
-    if (selectedAssessment?.id === id) {
-      setSelectedAssessment(updatedList.length > 0 ? updatedList[0] : null);
+    try {
+      await OmniStore.deletePhysiqueAssessment(id);
+      const updatedList = await OmniStore.getPhysiqueAssessments();
+      setAssessments(updatedList);
+      if (selectedAssessment?.id === id) {
+        setSelectedAssessment(updatedList.length > 0 ? updatedList[0] : null);
+      }
+      setStatusMessage('Avaliação física excluída.');
+      setTimeout(() => setStatusMessage(null), 3000);
+    } catch (err: any) {
+      console.error(err);
+      setStatusMessage(err?.message || 'Erro ao excluir avaliação física.');
+      setTimeout(() => setStatusMessage(null), 5000);
     }
-    setStatusMessage('Avaliação física excluída.');
-    setTimeout(() => setStatusMessage(null), 3000);
   };
 
   // Recharts Chart Data for Weight

@@ -43,6 +43,7 @@ export default function FinanceiroExtratoPage() {
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -318,9 +319,14 @@ export default function FinanceiroExtratoPage() {
         `Deseja realmente excluir "${tx.description}" (${formatBRL(tx.amount)})?`
       )
     ) {
-      await OmniStore.deleteFinancialTransaction(tx.id);
-      await loadTransactions();
-      showToast('Movimentação excluída.');
+      try {
+        await OmniStore.deleteFinancialTransaction(tx.id);
+        await loadTransactions();
+        showToast('Movimentação excluída.');
+      } catch (err: any) {
+        console.error(err);
+        setErrorMessage(err?.message || 'Erro ao excluir movimentação.');
+      }
     }
   };
 
@@ -331,6 +337,19 @@ export default function FinanceiroExtratoPage() {
         <div className="p-3.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>⚠️ {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white shrink-0 text-xs font-bold px-2"
+          >
+            ✕
+          </button>
         </div>
       )}
 

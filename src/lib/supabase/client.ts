@@ -1,13 +1,22 @@
 import { createBrowserClient } from '@supabase/ssr';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const rawKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+
+const supabaseUrl = rawUrl
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/rest\/v1\/?$/i, '');
+const supabaseAnonKey = rawKey.trim();
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
-  supabaseAnonKey &&
-  supabaseUrl !== 'your_supabase_project_url' &&
-  !supabaseUrl.includes('your_supabase')
+    supabaseAnonKey &&
+    supabaseUrl.startsWith('http') &&
+    supabaseUrl !== 'your_supabase_project_url' &&
+    !supabaseUrl.includes('your_supabase') &&
+    !supabaseUrl.includes('your-supabase-project') &&
+    !supabaseUrl.includes('placeholder')
 );
 
 export const supabase = isSupabaseConfigured
